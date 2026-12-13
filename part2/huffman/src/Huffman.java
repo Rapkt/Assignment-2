@@ -102,6 +102,61 @@ public class Huffman{
         }
     }
 
+    static class BitInputStream implements AutoCloseable{
+        private final BufferedInputStream In;
+        private int currentByte = 0;
+        private int bitsRemaning = 0;
+
+
+        BitInputStream(Path out) throws IOException{
+            this.In = new BufferedInputStream(Files.newInputStream(out),64*1024);
+        }
+        public int readBit() throws IOException{
+            if(bitsRemaning == 0){
+                currentByte = In.read();
+                if(currentByte == -1){
+                    throw new EOFException("Unexprected enf of compressed file");
+                }
+                bitsRemaning = 8;
+            }
+            bitsRemaning--;
+            return (currentByte >>> bitsRemaning) & 1;
+        }
+
+        public byte readByte() throws IOException{
+            if(bitsRemaning == 0){
+                int b = In.read();
+                if ( b== -1) throw new EOFException("unexprected end of compressed file");
+                return (byte) b;
+            }
+            int result =0;
+            for(int i=0;i<8;i++){
+                result = (result << 1) | readBit();
+            }
+            return (byte) result;
+        }
+
+        public int readInt() throws IOException{
+            int v = 0;
+            for (int i = 0; i < 4; i++) {
+                v = (v << 8) | (readByte() & 0xFF);
+            }
+            return v;
+        }
+
+        public long readLong() throws IOException{
+            long v = 0;
+            for (int i = 0; i < 8; i++) {
+                v = (v << 8) | (readByte() & 0xFFL);
+            }
+            return v;
+        }
+        @Override
+        public void close() throws IOException {
+            In.close();
+        }
+    }
+
 
     private static HuffmanNode buildTree(Map<Bytechunks,Long> chunks){
         if(chunks.isEmpty()) return null;
@@ -193,8 +248,55 @@ public class Huffman{
         }
     }
 
-    public static void deCompress(Path inputPath , Path outputPath) throws IOException{
+    private static HuffmanNode readTree(int n , BitInputStream bitIn) throws IOException{
 
+        if(bitIn.readBit() == 1){
+            byte[] bytes = new byte[n];
+            for(int i=0;i<n;i++){
+                bytes[i] = bitIn.readByte();
+            }
+            return new HuffmanNode(new Bytechunks(bytes),0,null,null);
+        }
+        else{
+            HuffmanNode left = readTree(n,bitIn);
+            HuffmanNode right = readTree(n,bitIn);
+            return new  HuffmanNode(null , 0 , left , right );
+        }
+    }
+    public static void deCompress(Path inputPath , Path outputPath) throws IOException{
+        try(BufferedOutputStream out = new BufferedOutputStream(Files.newOutputStream(outputPath),64 * 1024);
+            BitInputStream bitIn = new BitInputStream(inputPath);
+        ){
+            int n = bitIn.readInt();
+            long totalChunks = bitIn.readLong();
+            int leftoverLen = bitIn.readInt();
+
+            byte[] leftover = new byte[leftoverLen];
+            for(long i=0;i<leftoverLen;i++){
+                leftover[Math.toIntExact(i)] = bitIn.readByte();
+            }
+            if(totalChunks > 0){
+                HuffmanNode root = readTree(n,bitIn);
+                if(root.isleaf()){
+                    for(int i=0;i<totalChunks;i++){
+                        bitIn.readBit();
+                        out.write(root.chunk.bytes);
+                    }
+                }
+                else{
+                    for(long i=0;i<totalChunks;i++){
+                        HuffmanNode curr = root;
+                        while(!curr.isleaf()){
+                            curr = (bitIn.readBit() == 0) ? curr.left : curr.right;
+                        }
+                        out.write(curr.chunk.bytes);
+                    }
+                }
+            }
+            if( leftoverLen > 0){
+                out.write(leftover);
+            }
+        }
     }
 
     public static void main(String[] args) throws IOException{
